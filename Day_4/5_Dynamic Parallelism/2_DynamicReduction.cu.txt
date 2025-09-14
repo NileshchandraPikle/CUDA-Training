@@ -1,0 +1,175 @@
+/*
+    Program name: 2_DynamicReduction.cu
+     Author name: Dr. Nileshchandra Pikle
+           Email: nilesh.pikle@gmail.com
+  Contact Number: 7276834418   
+         Webpage: https://piklenileshchandra.wixsite.com/personal  
+
+         Purpose: To understand reduction using dynalic kernel launch
+
+     Description: The gpuRecursiveReduce() kernel called recursively by thread within kernel
+	              Multiple thread blocks launched to preform reduction within block
+				  isize is initially block dimension. Half of the threads perform addition of elements using
+				  idata[tid] += idata[tid + istride];
+				  After that thread 0 from each thread block launches gpuRecursiveReduce() kernel recursively with only one block and half the number of threads (isize)
+				  The stopping criteria is if (isize == 2 && tid == 0) that means at last two additions are left and thread 0 perform the final addition of two elements.
+                  
+    IMPORTANT NOTE: This program is used to demonstrate the dynamic parallelism. This is not the optimized variant of parallel reduction. Indeed this recusruve parallel
+                    reduction runs slower than the sequential version due to
+                    1. Kernel Launch Overheads: This includes setting up the execution configuration, copying data to and from the device, and synchronizing the device. 
+					   For small or simple tasks, this overhead can outweigh the benefits of parallel execution.
+					2. Recursion and Synchronization Overhead: cudaDeviceSynchronize()
+					3. Thread Divergence: In the recursive reduction kernel, there might be thread divergence, especially when the problem size decreases.
+				  
+				  
+	 Compilation: nvcc-arch=sm_70 -rdc=true -o dynamic HelloDynamic.cu -lcudadevrt
+	  lcudadevrt: The lcudadevrt library is crucial for enabling dynamic parallelism in CUDA programs. It provides the necessary runtime support 
+				  for launching and managing nested kernel executions directly from the GPU. 
+				  When compiling CUDA programs that utilize this feature, it's essential to link against lcudadevrt to ensure that all required 
+				  runtime functionalities are available.
+				  The -rdc=true flag in the NVIDIA CUDA compiler (nvcc) enables relocatable device code. This is an important feature when using dynamic 
+       -rdc=true: parallelism or when you have device functions that need to be called from different files or modules.
+*/
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <cuda_runtime.h>
+
+// Recursive reduction kernel
+__global__ void gpuRecursiveReduce(int *g_idata, int *g_odata, unsigned int isize) {
+    // set thread ID
+    unsigned int tid = threadIdx.x;
+    // convert global data pointer to the local pointer of this block
+    int *idata = g_idata + blockIdx.x * blockDim.x;
+    int *odata = &g_odata[blockIdx.x];
+    
+    // stop condition
+    if (isize == 2 && tid == 0) {
+        g_odata[blockIdx.x] = idata[0] + idata[1];
+        return;
+    }
+    
+    // nested invocation
+    int istride = isize >> 1;
+    if (istride > 1 && tid < istride) {
+        // in-place reduction
+        idata[tid] += idata[tid + istride];
+    }
+    // sync at block level
+    __syncthreads();
+    
+    // nested invocation to generate child grids
+    if (tid == 0) {
+        gpuRecursiveReduce<<<1, istride>>>(idata, odata, istride);
+        // sync all child grids launched in this block
+        cudaDeviceSynchronize();
+    }
+    // sync at block level again
+    __syncthreads();
+}
+
+// Host reduction function to verify GPU results
+int recursiveReduceHost(int *data, int const size) {
+    if (size == 1) return data[0];
+    int const stride = size / 2;
+    for (int i = 0; i < stride; i++) {
+        data[i] += data[i + stride];
+    }
+    return recursiveReduceHost(data, stride);
+}
+
+int main(int argc, char **argv) {
+    // set up size and execution configuration
+    int size = 1 << 24; // number of elements to reduce
+    printf("With array size %d\n", size);
+    
+    // set up data on the host
+    int blocksize = 512; // initial block size
+    dim3 block(blocksize, 1);
+    dim3 grid((size + block.x - 1) / block.x, 1);
+
+    // allocate memory on the host
+    int *h_idata = (int *)malloc(size * sizeof(int));
+    int *h_odata = (int *)malloc(grid.x * sizeof(int));
+    int *tmp = (int *)malloc(size * sizeof(int));
+
+    // initialize the input data
+    for (int i = 0; i < size; i++) {
+        h_idata[i] = (int)(rand() & 0xFF);
+    }
+
+    memcpy(tmp, h_idata, size * sizeof(int));
+
+    // allocate memory on the device
+    int *d_idata = NULL;
+    int *d_odata = NULL;
+    cudaMalloc((void **)&d_idata, size * sizeof(int));
+    cudaMalloc((void **)&d_odata, grid.x * sizeof(int));
+
+    // copy data from host to device
+    cudaMemcpy(d_idata, h_idata, size * sizeof(int), cudaMemcpyHostToDevice);
+
+    // Create CUDA events for timing
+    cudaEvent_t start, stop;
+    cudaEventCreate(&start);
+    cudaEventCreate(&stop);
+
+    // Start GPU timing
+    cudaEventRecord(start, 0);
+
+    // kernel launch
+    gpuRecursiveReduce<<<grid, block>>>(d_idata, d_odata, block.x);
+
+    // Stop GPU timing
+    cudaEventRecord(stop, 0);
+    cudaEventSynchronize(stop);
+
+    // Calculate GPU elapsed time
+    float gpuTime = 0.0f;
+    cudaEventElapsedTime(&gpuTime, start, stop);
+
+    // Destroy CUDA events
+    cudaEventDestroy(start);
+    cudaEventDestroy(stop);
+
+    // copy results from device to host
+    cudaMemcpy(h_odata, d_odata, grid.x * sizeof(int), cudaMemcpyDeviceToHost);
+
+    // do recursive reduce on the remaining grid size elements
+    int gpu_sum = 0;
+    for (int i = 0; i < grid.x; i++) {
+        gpu_sum += h_odata[i];
+    }
+
+    // Start CPU timing
+    clock_t cpu_start = clock();
+
+    // compute the reduction on the host
+    int cpu_sum = recursiveReduceHost(tmp, size);
+
+    // Stop CPU timing
+    clock_t cpu_end = clock();
+    double cpuTime = 1000.0 * (double)(cpu_end - cpu_start) / CLOCKS_PER_SEC;
+
+    // check the results
+    printf("GPU reduction result: %d\n", gpu_sum);
+    printf("CPU reduction result: %d\n", cpu_sum);
+
+    // Print timing results
+    printf("Time taken by GPU: %f ms\n", gpuTime);
+    printf("Time taken by CPU: %f ms\n", cpuTime);
+
+    // free device memory
+    cudaFree(d_idata);
+    cudaFree(d_odata);
+
+    // free host memory
+    free(h_idata);
+    free(h_odata);
+    free(tmp);
+
+    // reset the device
+    cudaDeviceReset();
+
+    return 0;
+}

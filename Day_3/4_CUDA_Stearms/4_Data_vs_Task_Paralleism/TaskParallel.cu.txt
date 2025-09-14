@@ -1,0 +1,87 @@
+/*
+   Program name: TaskParallel.cu
+    Author name: Dr. Nileshchandra Pikle
+           Email: nilesh.pikle@gmail.com
+  Contact Number: 7276834418   
+         Webpage: https://piklenileshchandra.wixsite.com/personal
+
+    Purpose: To understand Task parallelism 
+	         
+    Description:In task parallelism, the different operations are performed simultaneously on different pieces of distributed data. 
+				Here, we launch two different Kernels in two different non defaults streams.
+				Two different tasks increment() and square() performed at the same time.
+				Note that these two tasks are independent and parallel execution in stream depends on availability of required resources.
+*/
+#include <cuda_runtime.h>
+#include <stdio.h>
+
+#define N 1024  // Size of vectors
+
+__global__ void increment(int *A, int n) {
+    int i = blockDim.x * blockIdx.x + threadIdx.x;
+    if (i < n) {
+        A[i] += 1;
+    }
+}
+
+__global__ void square(int *A, int n) {
+    int i = blockDim.x * blockIdx.x + threadIdx.x;
+    if (i < n) {
+        A[i] *= A[i];
+    }
+}
+
+int main() {
+    int h_A[N], h_B[N];
+    int *d_A, *d_B;
+    int size = N * sizeof(int);
+
+    // Initialize host arrays
+    for (int i = 0; i < N; i++) {
+        h_A[i] = i;
+        h_B[i] = i * 2;
+    }
+
+    // Allocate device memory
+    cudaMalloc((void **)&d_A, size);
+    cudaMalloc((void **)&d_B, size);
+
+    // Copy data from host to device
+    cudaMemcpy(d_A, h_A, size, cudaMemcpyHostToDevice);
+    cudaMemcpy(d_B, h_B, size, cudaMemcpyHostToDevice);
+
+    // Define CUDA streams
+    cudaStream_t stream1, stream2;
+    cudaStreamCreate(&stream1);
+    cudaStreamCreate(&stream2);
+
+    // Launch kernels concurrently in different streams
+    increment<<<(N + 255) / 256, 256, 0, stream1>>>(d_A, N);
+    square<<<(N + 255) / 256, 256, 0, stream2>>>(d_B, N);
+
+    // Wait for all streams to complete
+    cudaStreamSynchronize(stream1);
+    cudaStreamSynchronize(stream2);
+
+    // Copy results from device to host
+    cudaMemcpy(h_A, d_A, size, cudaMemcpyDeviceToHost);
+    cudaMemcpy(h_B, d_B, size, cudaMemcpyDeviceToHost);
+
+    // Print results
+    for (int i = 0; i < N; i++) {
+        //printf("A[%d] = %d\n", i, h_A[i]);
+    }
+    for (int i = 0; i < N; i++) {
+        //printf("B[%d] = %d\n", i, h_B[i]);
+    }
+
+    // Free device memory
+    cudaFree(d_A);
+    cudaFree(d_B);
+
+    // Destroy streams
+    cudaStreamDestroy(stream1);
+    cudaStreamDestroy(stream2);
+
+    return 0;
+}

@@ -1,0 +1,49 @@
+/*
+    Program name: HelloDynamic.cu
+     Author name: Dr. Nileshchandra Pikle
+           Email: nilesh.pikle@gmail.com
+  Contact Number: 7276834418   
+         Webpage: https://piklenileshchandra.wixsite.com/personal  
+
+         Purpose: To understand dynalic kernel launch within kernel
+
+     Description: The nestedHelloWorld() kernel called recursively by thread within kernel
+	 Compilation: nvcc-arch=sm_70 -rdc=true -o dynamic HelloDynamic.cu -lcudadevrt
+	  lcudadevrt: The lcudadevrt library is crucial for enabling dynamic parallelism in CUDA programs. It provides the necessary runtime support 
+				  for launching and managing nested kernel executions directly from the GPU. 
+				  When compiling CUDA programs that utilize this feature, it's essential to link against lcudadevrt to ensure that all required 
+				  runtime functionalities are available.
+				  The -rdc=true flag in the NVIDIA CUDA compiler (nvcc) enables relocatable device code. This is an important feature when using dynamic 
+       -rdc=true: parallelism or when you have device functions that need to be called from different files or modules.
+*/
+
+#include <stdio.h>
+
+__global__ void nestedHelloWorld(int const iSize,int iDepth) {
+    int tid = threadIdx.x;
+    printf("Recursion=%d: Hello World from thread %d block %d\n",iDepth,tid,blockIdx.x);
+    // condition to stop recursive execution
+    if(iSize == 1) return;
+    // reduce block size to half
+    int nthreads = iSize>>1;
+    // thread 0 launches child grid recursively
+    if(tid == 0 && nthreads > 0) 
+    {
+        nestedHelloWorld<<<1, nthreads>>>(nthreads,++iDepth);
+        printf("-------> nested execution depth: %d\n",iDepth);
+    }
+  }
+
+int main()
+{
+    cudaDeviceProp prop;
+    cudaGetDeviceProperties(&prop, 0);
+    if (prop.major < 3) {
+        printf("Dynamic parallelism is not supported on this device.\n");
+        return 1;
+    }
+
+  nestedHelloWorld<<<1,4>>>(16, 1);
+  cudaDeviceSynchronize();
+
+}

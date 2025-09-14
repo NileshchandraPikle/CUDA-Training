@@ -1,0 +1,64 @@
+/*
+   Program name: DataParallel.cu
+    Author name: Dr. Nileshchandra Pikle
+           Email: nilesh.pikle@gmail.com
+  Contact Number: 7276834418   
+         Webpage: https://piklenileshchandra.wixsite.com/personal
+
+    Purpose: To understand Data parallelism 
+	         
+    Description:In data parallelism, the same operation is performed simultaneously on different pieces of distributed data. 
+				Here, we use vector addition as an example. All threads work in SIMD fashion i.e. Single Instruction Multiple Data
+				Ass threads have single instruction i.e. perform addition (+) with different data (different indices of arrays)
+*/
+
+#include <cuda_runtime.h>
+#include <stdio.h>
+
+#define N 1024  // Size of vectors
+
+__global__ void vectorAdd(const int *A, const int *B, int *C, int n) {
+    int i = blockDim.x * blockIdx.x + threadIdx.x;
+    if (i < n) {
+        C[i] = A[i] + B[i];
+    }
+}
+
+int main() {
+    int h_A[N], h_B[N], h_C[N];
+    int *d_A, *d_B, *d_C;
+    int size = N * sizeof(int);
+
+    // Initialize host arrays
+    for (int i = 0; i < N; i++) {
+        h_A[i] = i;
+        h_B[i] = i * 2;
+    }
+
+    // Allocate device memory
+    cudaMalloc((void **)&d_A, size);
+    cudaMalloc((void **)&d_B, size);
+    cudaMalloc((void **)&d_C, size);
+
+    // Copy data from host to device
+    cudaMemcpy(d_A, h_A, size, cudaMemcpyHostToDevice);
+    cudaMemcpy(d_B, h_B, size, cudaMemcpyHostToDevice);
+
+    // Launch kernel with N threads and (N + 255) / 256 blocks
+    vectorAdd<<<(N + 255) / 256, 256>>>(d_A, d_B, d_C, N);
+
+    // Copy result from device to host
+    cudaMemcpy(h_C, d_C, size, cudaMemcpyDeviceToHost);
+
+    // Print result
+    for (int i = 0; i < N; i++) {
+        //printf("C[%d] = %d\n", i, h_C[i]);
+    }
+
+    // Free device memory
+    cudaFree(d_A);
+    cudaFree(d_B);
+    cudaFree(d_C);
+
+    return 0;
+}

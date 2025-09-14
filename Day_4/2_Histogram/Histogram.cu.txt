@@ -1,0 +1,172 @@
+/*
+   Program name: Histogram.cu
+    Author name: Dr. Nileshchandra Pikle
+           Email: nilesh.pikle@gmail.com
+  Contact Number: 7276834418   
+         Webpage: https://piklenileshchandra.wixsite.com/personal
+
+    Purpose: To compute histogram using CUDA atomic operation - atomicAdd() 
+	         
+    Description:  Parallel histogram computation is demostrated using atomic oprtaion.
+	              Atomic operations offer global memory synchronization but with the cost of serialization of atomic updates.
+				  There are two kernels implemented 
+				  1. histogramAtomicGlobal() -  This kernel demostrate histogram calculation using only global memory.
+												This kernel has maximum serialization as every thread from the grid update bin in sequence.
+												Indeed parallelism is LOST here. Hence you will observe that this kernel run slower than Sequential(?)
+												THINK WHY SLOWER THAN SEQUENTIAL :-)
+				  2. histogramAtomicShared() -  This kernel demostrate histogram calculation using shared memory. There is major advantage of using shared memory
+												Reduced global memory footprints. Due to this it outperforms sequencial implementation by hiding sequential computation
+												over faster shared memory access.                              
+				  
+*/
+
+#include<stdio.h>
+#include<time.h>
+#define BINSSIZE 10
+__global__ void histogramAtomicGlobal(int *input,int *bins, int N,int N_bins)
+{
+  int gid = threadIdx.x + blockDim.x * blockIdx.x;
+  if(gid < N)
+  {
+    int bin = input[gid]/10;
+    // This leads to race condition
+	// bins[bin]+=1;
+    atomicAdd(&bins[bin], 1);// This avoids race condition
+  }
+}
+
+__global__ void histogramAtomicShared(int *input,int *bins, int N, int N_bins)
+{
+  int gid = threadIdx.x + blockDim.x * blockIdx.x;
+  if(gid < N)
+  {  
+       __shared__ int s_bins[BINSSIZE];
+      if(threadIdx.x < N_bins)
+      {
+        s_bins[threadIdx.x] = 0;
+      }
+      __syncthreads();
+  
+        int bin = input[gid]/10;
+        atomicAdd(&s_bins[bin],1);
+  
+      __syncthreads();
+      if(threadIdx.x < N_bins)
+      {
+        atomicAdd(&bins[bin],s_bins[threadIdx.x]);
+      }
+  }
+}
+
+// Initialize function - rand numbers 0 to 99
+void init_array(int *a, int N)
+{
+  for(int i = 0; i < N; i++)
+  {
+    a[i] = i%100;
+  }
+}
+void CPU_Histogram(int *input, int *cpuBins, int N, int N_bins)
+{
+    int bin; 
+    for(int i = 0; i < N; i++)
+    {
+      bin = input[i]/10;
+      cpuBins[bin] += 1;
+    }
+    
+}
+int main(){
+  int N = 1 << 20;
+  size_t bytes = N * sizeof(int);
+  
+  int N_bins = 10;
+  size_t bytes_bins = N_bins * sizeof(int);
+  
+  
+  int *input, *binsglobal, *cpuBins, *binsshared;
+  
+  cudaMallocManaged(&input, bytes);
+  cudaMallocManaged(&binsglobal, bytes_bins);
+  cudaMallocManaged(&binsshared, bytes_bins);
+  cudaMallocManaged(&cpuBins, bytes_bins);
+  
+  // Call Initialize function
+  
+  init_array(input, N);
+
+  // Set bins to 0
+  for(int i = 0; i < N_bins; i++)
+  {
+    binsglobal[i] = 0;
+    cpuBins[i] = 0;
+  }
+  // Set the dimensions 
+  
+  clock_t begin =  clock();
+  
+  CPU_Histogram(input,cpuBins,N,N_bins);
+  
+  clock_t end =  clock();
+  double CPUtime_taken = (double)(end - begin)/CLOCKS_PER_SEC;
+  
+  printf("\n Elapsed Time on CPU is %f ms", CPUtime_taken*1000);
+  
+  int THREADS = 512;
+  int BLOCKS = (N + THREADS - 1)/THREADS;
+  
+  float GPUelapsed1 = 0.0;  // To store final kernel execution time 
+  cudaEvent_t start1, stop1; // Variables to record start and stop of kernel
+  cudaEventCreate(&start1); // Event create start
+  cudaEventCreate(&stop1);  // Event create stop
+  cudaEventRecord(start1, 0); // Record time at start variables
+  
+  histogramAtomicGlobal<<<BLOCKS, THREADS>>>(input,binsglobal,N,N_bins);
+  
+  cudaDeviceSynchronize();
+  cudaEventRecord(stop1, 0);
+  cudaEventSynchronize(stop1);
+  cudaEventElapsedTime(&GPUelapsed1, start1, stop1);
+
+  cudaEventDestroy(start1); // Event destroy start
+  cudaEventDestroy(stop1);  // Event destroy stop
+  printf("\n Elapsed Time on GPU for Global Atomic Histogramis %0.10f ms",GPUelapsed1);
+  
+  
+  float GPUelapsed2 = 0.0;  // To store final kernel execution time 
+  cudaEvent_t start2, stop2; // Variables to record start and stop of kernel
+  cudaEventCreate(&start2); // Event create start
+  cudaEventCreate(&stop2);  // Event create stop
+  cudaEventRecord(start2, 0); // Record time at start variables
+  
+  histogramAtomicShared<<<BLOCKS, THREADS>>>(input,binsshared,N,N_bins);
+  
+  cudaDeviceSynchronize();
+  cudaEventRecord(stop2, 0);
+  cudaEventSynchronize(stop2);
+  cudaEventElapsedTime(&GPUelapsed2, start2, stop2);
+
+  cudaEventDestroy(start2); // Event destroy start
+  cudaEventDestroy(stop2);  // Event destroy stop
+  printf("\n Elapsed Time on GPU for Shared Atomic Histogramis %0.10f ms",GPUelapsed2);
+  
+  
+  int tmpAtomicGlobal = 0;
+  int tmpAtomicShared = 0;
+  int tmpCPU = 0;
+  for(int i = 0; i < N_bins; i++)
+  {
+   tmpAtomicGlobal += binsglobal[i];
+   tmpAtomicShared += binsshared[i];
+   tmpCPU += cpuBins[i];
+  }
+  printf("\n Total elements GPU Atomic Global = %d",tmpAtomicGlobal);
+  printf("\n Total elements GPU Atomic Global = %d",tmpAtomicShared);
+  printf("\n Total elements CPU Sequential= %d",tmpCPU);
+  
+  
+  cudaFree(cpuBins);
+  cudaFree(binsglobal);
+  cudaFree(binsshared);
+  return 0;
+}

@@ -1,0 +1,111 @@
+/*
+ Program name: ThreadDivergence.cu
+    Author name: Dr. Nileshchandra Pikle
+           Email: nilesh.pikle@gmail.com
+  Contact Number: 7276834418   
+         Webpage: https://piklenileshchandra.wixsite.com/personal  
+
+    Purpose: To demostrate the effect of thread divergence on performance.
+             Threads within warp performing different computations result in serial execution of threads.
+			 Max divergence can be 32 - way where each thread perform different task
+			 Below is the example where 2-way thread divergence using if else condition
+*/
+
+#include <stdio.h>
+#include <cuda_runtime.h>
+
+#define N 4096 * 1024  // Number of elements
+#define BLOCK_SIZE 256  // Threads per block
+
+// Kernel with thread divergence
+__global__ void withDivergence(int *a, int *b, int *c) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < N) {
+        if (a[i] % 2 == 0) {
+            c[i] = a[i] + b[i];
+        } else {
+            c[i] = a[i] - b[i];
+        }
+    }
+}
+
+// Kernel without thread divergence
+__global__ void withoutDivergence(int *a, int *b, int *c) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < N) {
+        int isEven = (a[i] % 2 == 0);
+        int isOdd = (a[i] % 2 != 0);
+        c[i] = isEven * (a[i] + b[i]) + isOdd * (a[i] - b[i]);
+    }
+}
+
+// Function to initialize arrays
+void initializeArrays(int *a, int *b, int size) {
+    for (int i = 0; i < size; i++) {
+        a[i] = rand() % 100;
+        b[i] = rand() % 100;
+    }
+}
+
+int main() {
+    int size = N * sizeof(int);
+
+    // Allocate memory on host
+    int *h_a = (int *)malloc(size);
+    int *h_b = (int *)malloc(size);
+    int *h_c = (int *)malloc(size);
+
+    // Initialize input arrays
+    initializeArrays(h_a, h_b, N);
+
+    // Allocate memory on device
+    int *d_a, *d_b, *d_c;
+    cudaMalloc((void **)&d_a, size);
+    cudaMalloc((void **)&d_b, size);
+    cudaMalloc((void **)&d_c, size);
+
+    // Copy input arrays from host to device
+    cudaMemcpy(d_a, h_a, size, cudaMemcpyHostToDevice);
+    cudaMemcpy(d_b, h_b, size, cudaMemcpyHostToDevice);
+
+    dim3 block(BLOCK_SIZE);
+    dim3 grid((N + BLOCK_SIZE - 1) / BLOCK_SIZE);
+
+    // Create CUDA events for timing
+    cudaEvent_t start, stop;
+    cudaEventCreate(&start);
+    cudaEventCreate(&stop);
+
+    // Measure time for kernel with thread divergence
+    cudaEventRecord(start, 0);
+    withDivergence<<<grid, block>>>(d_a, d_b, d_c);
+    cudaEventRecord(stop, 0);
+    cudaEventSynchronize(stop);
+    float withDivergenceTime = 0.0f;
+    cudaEventElapsedTime(&withDivergenceTime, start, stop);
+
+    // Measure time for kernel without thread divergence
+    cudaEventRecord(start, 0);
+    withoutDivergence<<<grid, block>>>(d_a, d_b, d_c);
+    cudaEventRecord(stop, 0);
+    cudaEventSynchronize(stop);
+    float withoutDivergenceTime = 0.0f;
+    cudaEventElapsedTime(&withoutDivergenceTime, start, stop);
+
+    // Print results
+    printf("Time with thread divergence: %f ms\n", withDivergenceTime);
+    printf("Time without thread divergence: %f ms\n", withoutDivergenceTime);
+
+    // Clean up
+    free(h_a);
+    free(h_b);
+    free(h_c);
+    cudaFree(d_a);
+    cudaFree(d_b);
+    cudaFree(d_c);
+
+    cudaEventDestroy(start);
+    cudaEventDestroy(stop);
+
+    return 0;
+}
